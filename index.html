@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daily expenses</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#0b6e62">
+<style>
+/* layout: one phone column: month total, add form, category split, day-wise list */
+:root{--bg:#f1f4f3;--card:#fff;--fg:#14211f;--mute:#5b6b68;--line:#d6dedc;--accent:#0b6e62;--on:#fff;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1716;--card:#172220;--fg:#e7efed;--mute:#98aaa6;--line:#2b3a37;--accent:#4fc7b5;--on:#06221d;--bad:#ff8a80;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f1716;--card:#172220;--fg:#e7efed;--mute:#98aaa6;--line:#2b3a37;--accent:#4fc7b5;--on:#06221d;--bad:#ff8a80;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding-block:16px 40px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;display:grid;gap:10px;min-width:0}
+h2{font-size:15px;margin:0}
+.month{display:flex;justify-content:space-between;align-items:center}
+.total{font-size:40px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.mute{color:var(--mute);font-size:13px;text-align:center;margin:0}
+button,input{font:inherit;color:inherit;border:1px solid var(--line);border-radius:10px;background:var(--card);min-height:46px;padding:8px 12px;min-width:0}
+input{width:100%;background:var(--bg)}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.primary{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:600}
+button:disabled{opacity:.5}
+#amount{font-size:28px;font-weight:600}
+.cats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.cats button[aria-pressed="true"]{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:600}
+label{font-size:13px;color:var(--mute);display:grid;gap:4px}
+.row{display:flex;justify-content:space-between;gap:10px;font-variant-numeric:tabular-nums}
+.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent)}
+.item{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding-top:8px}
+.item div{flex:1;min-width:0;overflow-wrap:anywhere}
+.item small{display:block;color:var(--mute)}
+.item button{min-height:40px;padding:4px 10px;font-size:13px}
+.danger{color:var(--bad)}
+#msg{min-height:1.4em}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px}
+header span{min-width:0;overflow-wrap:anywhere;color:var(--mute)}
+#app{display:grid;gap:14px}
+[hidden]{display:none!important}
+body{margin:0}
+</style>
+</head>
+<body>
+<main>
+  <section class="card" id="welcome" hidden>
+    <h1 style="margin:0;font-size:22px">Daily expenses</h1>
+    <p style="margin:0">Sign in to keep your expenses in your own Google Drive.</p>
+    <button class="primary" id="signin">Sign in with Google</button>
+  </section>
+  <p class="mute" id="status" role="status"></p>
+  <div id="app" hidden>
+    <header><span id="who"></span><button id="signout">Sign out</button></header>
+    <button id="sync">Sync now</button>
+    <section class="card">
+      <div class="month"><button id="prev" aria-label="Previous month">‹</button><h2 id="mname"></h2><button id="next" aria-label="Next month">›</button></div>
+      <div class="total" id="total">₹0</div>
+      <p class="mute" id="today"></p>
+    </section>
+    <form class="card" id="form" novalidate>
+      <h2 id="ftitle">Add expense</h2>
+      <label>Amount (₹)<input id="amount" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0"></label>
+      <div class="cats" id="cats" role="group" aria-label="Category"></div>
+      <label id="otherWrap" hidden>Specify other<input id="other" maxlength="40" placeholder="e.g. Medicine"></label>
+      <label>Date<input id="date" type="date"></label>
+      <label>Note (optional)<input id="note" maxlength="80"></label>
+      <button class="primary" id="save">Save expense</button>
+      <button type="button" id="cancel" hidden>Cancel editing</button>
+      <p class="mute" id="msg" role="status"></p>
+    </form>
+    <section class="card"><h2>By category</h2><div id="split" style="display:grid;gap:10px"></div></section>
+    <section class="card"><h2>Entries</h2><div id="list" style="display:grid;gap:8px"></div></section>
+    <button id="csv">Download CSV</button>
+    <button id="importbtn">Import CSV</button>
+    <input type="file" id="file" accept=".csv,text/csv" hidden>
+  </div>
+</main>
+<script src="config.js"></script>
+<script>
+"use strict";
+const CATS=["Personal","Fuel","Home","Other"], FILE="daily-expenses-data.json";
+const SCOPE="https://www.googleapis.com/auth/drive.file";
+const $=id=>document.getElementById(id);
+const money=n=>"₹"+n.toLocaleString("en-IN",{maximumFractionDigits:2});
+const iso=d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+const get=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
+const put=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
+
+let user=get("user"), token=get("token"), all=[], cat="Personal", editing=null, armed=null, dateTouched=false;
+let month=iso(new Date()).slice(0,7), syncing=false, again=false, client=null, outArmed=false;
+
+const dataKey=()=>"data:"+user.id, dirtyKey=()=>"dirty:"+user.id;
+const live=()=>all.filter(x=>!x.deleted);
+const tokenOk=()=>token&&token.expires>Date.now()+60000;
+const status=t=>$("status").textContent=t;
+const say=t=>$("msg").textContent=t;
+
+// Newest change to each entry wins. Deletions are kept as markers so they reach other phones.
+function merge(...lists){
+  const m=new Map();
+  for(const x of lists.flat()){const o=m.get(x.id);if(!o||x.u>o.u)m.set(x.id,x)}
+  return [...m.values()].sort((a,b)=>a.id<b.id?-1:1);
+}
+function commit(changes){
+  all=merge(get(dataKey())||[],all,changes);
+  put(dataKey(),all);put(dirtyKey(),true);
+  render();sync();
+}
+
+async function api(url,opts={}){
+  const r=await fetch("https://www.googleapis.com/"+url,{...opts,headers:{Authorization:"Bearer "+token.value,...opts.headers}});
+  if(r.status===401){token=null;localStorage.removeItem("token")}
+  if(!r.ok)throw new Error("Drive "+r.status);
+  return r.json();
+}
+
+async function sync(){
+  if(!user)return;
+  if(syncing){again=true;return}
+  if(!tokenOk()){status("Saved on this phone. Tap Sync now to copy to Drive.");return}
+  if(!navigator.onLine){status("Offline. Saved on this phone.");return}
+  syncing=true;status("Syncing with Drive…");
+  const uid=user.id;
+  try{
+    const q=encodeURIComponent("name='"+FILE+"' and trashed=false");
+    const found=(await api("drive/v3/files?q="+q+"&orderBy=createdTime&fields=files(id)")).files;
+    const remote=[];
+    for(const f of found){
+      const d=await api("drive/v3/files/"+f.id+"?alt=media");
+      if(!Array.isArray(d.entries))throw new Error("bad file");
+      remote.push(d.entries);
+    }
+    if(!user||user.id!==uid)return;
+    all=merge(get(dataKey())||[],...remote);
+    put(dataKey(),all);
+    const sent=JSON.stringify(all), body=JSON.stringify({version:1,entries:all});
+    if(!found.length){
+      const b="expenses-boundary-"+Date.now();
+      await api("upload/drive/v3/files?uploadType=multipart",{method:"POST",headers:{"Content-Type":"multipart/related; boundary="+b},
+        body:"--"+b+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+JSON.stringify({name:FILE,mimeType:"application/json"})+
+             "\r\n--"+b+"\r\nContent-Type: application/json\r\n\r\n"+body+"\r\n--"+b+"--"});
+    }else if(JSON.stringify(merge(remote[0]))!==sent){
+      await api("upload/drive/v3/files/"+found[0].id+"?uploadType=media",{method:"PATCH",headers:{"Content-Type":"application/json"},body});
+    }
+    if(!user||user.id!==uid)return;
+    if(JSON.stringify(get(dataKey()))===sent)put(dirtyKey(),false);
+    status("Synced with Drive at "+new Date().toLocaleTimeString("en-IN",{timeStyle:"short"}));
+    render();
+  }catch(e){
+    status(e.message==="bad file"?"The data file in your Drive cannot be read, so it was left unchanged."
+      :!token?"Saved on this phone. Tap Sync now to sign in again."
+      :"Saved on this phone. Drive sync failed; tap Sync now to retry.");
+  }finally{
+    syncing=false;
+    if(again){again=false;sync()}
+  }
+}
+
+function signIn(){
+  if(window.CLIENT_ID.startsWith("PASTE"))return status("Setup needed: add your client ID in config.js.");
+  if(!window.google?.accounts){loadGoogle();return status("Google sign-in is still loading. Check your internet and tap again.")}
+  client=google.accounts.oauth2.initTokenClient({
+    client_id:window.CLIENT_ID, scope:SCOPE, login_hint:user?.email,
+    callback:async r=>{
+      if(r.error||!google.accounts.oauth2.hasGrantedAllScopes(r,SCOPE))return status("Drive permission is needed. Tap again and allow it.");
+      token={value:r.access_token,expires:Date.now()+r.expires_in*1000};
+      try{
+        const u=(await api("drive/v3/about?fields=user(permissionId,emailAddress)")).user;
+        if(user&&user.id!==u.permissionId&&get(dirtyKey())){token=null;return status("Sign in as "+user.email+" first: it has entries not yet synced.")}
+        user={id:u.permissionId,email:u.emailAddress};
+        put("user",user);put("token",token);
+        show();sync();
+      }catch{token=null;status("Could not reach Google Drive. Check that the Drive API is enabled, then try again.")}
+    },
+    error_callback:()=>status("Sign-in was closed. Tap to try again.")
+  });
+  client.requestAccessToken({prompt:user?"":"select_account"});
+}
+function loadGoogle(){
+  if(window.google?.accounts||$("gsi"))return;
+  const s=document.createElement("script");s.id="gsi";s.src="https://accounts.google.com/gsi/client";
+  s.onerror=()=>s.remove();document.head.append(s);
+}
+
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+const label=x=>x.cat==="Other"&&x.other?"Other: "+x.other:x.cat;
+function pick(c){cat=c;[...$("cats").children].forEach(b=>b.setAttribute("aria-pressed",b.textContent===c));$("otherWrap").hidden=c!=="Other"}
+CATS.forEach(c=>{const b=el("button",c);b.type="button";b.onclick=()=>pick(c);$("cats").append(b)});
+
+function show(){
+  $("welcome").hidden=!!user;$("app").hidden=!user;
+  if(!user)return;
+  $("who").textContent=user.email;all=get(dataKey())||[];render();
+}
+function render(){
+  const [y,m]=month.split("-");
+  $("mname").textContent=new Date(y,m-1,1).toLocaleDateString("en-IN",{month:"long",year:"numeric"});
+  const rows=live().filter(x=>x.date.startsWith(month)).sort((a,b)=>b.date.localeCompare(a.date)||b.at-a.at);
+  const sum=a=>a.reduce((s,x)=>s+Math.round(x.amount*100),0)/100;
+  const total=sum(rows);
+  $("total").textContent=money(total);
+  $("today").textContent="Spent today: "+money(sum(live().filter(x=>x.date===iso(new Date()))));
+  $("split").replaceChildren(...CATS.map(c=>{
+    const v=sum(rows.filter(x=>x.cat===c)), w=el("div"), r=el("div",null,"row"), bar=el("div",null,"bar"), i=el("i");
+    r.append(el("span",c),el("strong",money(v)));
+    i.style.width=(total?v/total*100:0)+"%";bar.append(i);w.append(r,bar);return w}));
+  const out=rows.map(x=>{
+    const w=el("div",null,"item"), d=el("div");
+    const day=new Date(x.date+"T00:00").toLocaleDateString("en-IN",{day:"numeric",month:"short"});
+    d.append(el("strong",money(x.amount)),el("small",[day,label(x),x.note].filter(Boolean).join(" · ")));
+    const e=el("button","Edit"), del=el("button",armed===x.id?"Confirm":"Delete","danger");
+    e.onclick=()=>startEdit(x);
+    del.onclick=()=>{
+      if(armed!==x.id){armed=x.id;return render()}
+      armed=null;if(editing===x.id)reset();
+      commit([{...x,deleted:true,u:Date.now()}]);say("Deleted")};
+    w.append(d,e,del);return w});
+  $("list").replaceChildren(...(out.length?out:[el("p","No expenses this month. Add one above.","mute")]));
+}
+function startEdit(x){editing=x.id;$("amount").value=x.amount;pick(x.cat);$("other").value=x.other||"";$("date").value=x.date;dateTouched=true;$("note").value=x.note||"";$("ftitle").textContent="Edit expense";$("save").textContent="Update expense";$("cancel").hidden=false;$("form").scrollIntoView({behavior:"smooth"})}
+function reset(){editing=null;dateTouched=false;$("amount").value="";$("note").value="";$("other").value="";$("date").value=iso(new Date());$("ftitle").textContent="Add expense";$("save").textContent="Save expense";$("cancel").hidden=true}
+
+$("form").onsubmit=ev=>{
+  ev.preventDefault();
+  const amount=Math.round(parseFloat($("amount").value)*100)/100;
+  if(!(amount>0))return say("Enter an amount above zero.");
+  const other=cat==="Other"?$("other").value.trim():"";
+  if(cat==="Other"&&!other)return say("Specify what the other expense was.");
+  const date=(!editing&&!dateTouched)?iso(new Date()):$("date").value;
+  if(!date)return say("Choose a date.");
+  const old=all.find(x=>x.id===editing);
+  const id=editing||Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+  const entry={id,amount,cat,other,date,note:$("note").value.trim(),at:old?old.at:Date.now(),u:Date.now()};
+  month=date.slice(0,7);reset();
+  try{commit([entry]);say("Saved "+money(amount))}catch{say("Not saved. This phone's storage is full or blocked.")}
+};
+
+$("csv").onclick=()=>{
+  const q=v=>{let s=String(v??"");if(/^[=+\-@]/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"'};
+  const data=["Date,Category,Other,Amount,Note",...live().sort((a,b)=>a.date.localeCompare(b.date)).map(x=>[x.date,x.cat,x.other,x.amount,x.note].map(q).join(","))].join("\n");
+  const a=el("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+data],{type:"text/csv"}));a.download="expenses.csv";a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+};
+function parseCSV(t){
+  const rows=[];let row=[],v="",q=false;
+  for(let i=0;i<t.length;i++){const c=t[i];
+    if(q){if(c!=='"')v+=c;else if(t[i+1]==='"'){v+='"';i++}else q=false}
+    else if(c==='"')q=true;
+    else if(c===","){row.push(v);v=""}
+    else if(c==="\n"){row.push(v.replace(/\r$/,""));rows.push(row);row=[];v=""}
+    else v+=c}
+  if(v||row.length){row.push(v);rows.push(row)}
+  return rows;
+}
+$("importbtn").onclick=()=>$("file").click();
+$("file").onchange=async()=>{
+  const f=$("file").files[0];if(!f)return;
+  const seen={}, add=[];
+  for(const [date,c,other,amt,note] of parseCSV((await f.text()).replace(/^\ufeff/,"")).slice(1)){
+    const amount=Number(amt);
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!CATS.includes(c)||!(amount>0))continue;
+    const key=JSON.stringify([date,c,other,amount,note]);seen[key]=(seen[key]||0)+1;
+    const id="csv:"+key+seen[key];
+    if(!live().some(x=>x.id===id))add.push({id,amount,cat:c,other,date,note:note||"",at:Date.now(),u:Date.now()});
+  }
+  $("file").value="";
+  if(add.length)commit(add);
+  say(add.length?"Imported "+add.length+" entries":"No new entries found in that file.");
+};
+
+$("cancel").onclick=()=>{reset();say("")};
+$("date").onchange=()=>dateTouched=true;
+function shift(n){const [y,m]=month.split("-");month=iso(new Date(y,m-1+n,1)).slice(0,7);render()}
+$("prev").onclick=()=>shift(-1);$("next").onclick=()=>shift(1);
+$("signin").onclick=signIn;
+$("sync").onclick=()=>tokenOk()?sync():signIn();
+$("signout").onclick=()=>{
+  if(get(dirtyKey())&&!outArmed){outArmed=true;return status("Some entries are not in Drive yet. Sync first, or tap Sign out again to lose them.")}
+  outArmed=false;
+  [dataKey(),dirtyKey(),"user","token"].forEach(k=>localStorage.removeItem(k));
+  user=token=null;all=[];reset();say("");status("Signed out.");show();
+};
+window.addEventListener("online",sync);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&user&&tokenOk())sync()});
+
+reset();pick("Personal");loadGoogle();show();if(user)sync();
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+</script>
+</body>
+</html>
